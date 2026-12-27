@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>LIEXIANDE Link &amp; Preview Generator</title>
   <style>
-- { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     body {
       margin: 0;
       min-height: 100vh;
@@ -256,11 +256,6 @@
   <div class="container" id="appRoot">Memuat...</div>
 
   <script>
-    // Ganti dengan URL subdomain / GitHub Pages kamu (tanpa trailing slash)
-    const SUBDOMAIN_BASE_URL = (window.LINK_GEN_CONFIG && window.LINK_GEN_CONFIG.subdomainUrl)
-      || (window.location.origin + window.location.pathname.replace(/\/index\.html$/i, '').replace(/\/$/, ''));
-
-    // Ganti dengan URL Web App Google Apps Script (/exec) milik backend Link Generator ini
     const GAS_BACKEND_URL = (window.LINK_GEN_CONFIG && window.LINK_GEN_CONFIG.gasExecUrl)
       || 'https://script.google.com/macros/s/AKfycbzyZqix4tLeIu4w-voreYMiwRwJmQS2Uans4YY3RmXqbBUttqMr2Y8VIvTDdYecRAVZ/exec';
 
@@ -335,26 +330,64 @@
         .replace(/"/g, '&quot;');
     }
 
-    function normalizeImageUrl(rawUrl) {
+    function sanitizeHttpUrl(rawUrl) {
+      const s = String(rawUrl || '').trim();
+      if (!s) return '';
+      if (/^(javascript|data|vbscript):/i.test(s)) return '';
+      const withScheme = /^https?:\/\//i.test(s) ? s : 'https://' + s;
+      return /^https?:\/\//i.test(withScheme) ? withScheme : '';
+    }
+
+    function extractYouTubeId(url) {
+      const s = String(url || '').trim();
+      let m = s.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
+      if (m && m[1]) return m[1];
+      m = s.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/);
+      if (m && m[1]) return m[1];
+      m = s.match(/youtube\.com\/shorts\/([a-zA-Z0-9_-]{11})/);
+      return (m && m[1]) ? m[1] : '';
+    }
+
+    function normalizeImageUrl(rawUrl, targetUrl) {
       const clean = String(rawUrl || '').trim();
-      if (!clean) return '';
+      if (clean) {
+        let m = clean.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+        if (m && m[1]) return 'https://lh3.googleusercontent.com/d/' + m[1];
 
-      let m = clean.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
-      if (m && m[1]) return 'https://lh3.googleusercontent.com/d/' + m[1];
+        m = clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+        if (m && m[1] && clean.includes('drive.google.com')) {
+          return 'https://lh3.googleusercontent.com/d/' + m[1];
+        }
 
-      m = clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-      if (m && m[1] && clean.includes('drive.google.com')) {
-        return 'https://lh3.googleusercontent.com/d/' + m[1];
+        return sanitizeHttpUrl(clean);
       }
 
-      return clean;
+      const ytId = extractYouTubeId(targetUrl);
+      return ytId ? 'https://img.youtube.com/vi/' + ytId + '/hqdefault.jpg' : '';
     }
 
     function normalizeTargetPreview(rawTarget) {
-      const t = String(rawTarget || '').trim();
-      if (!t) return 'https://liexiande.com/...';
-      if (!/^https?:\/\//i.test(t)) return 'https://' + t;
-      return t;
+      const safe = sanitizeHttpUrl(rawTarget);
+      return safe || 'https://liexiande.com/...';
+    }
+
+    function fallbackCopy(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+
+    function copyTextSafe(text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text).catch(function () { fallbackCopy(text); });
+      }
+      fallbackCopy(text);
+      return Promise.resolve();
     }
 
     function getGitHubPagesUrl(record) {
@@ -389,7 +422,8 @@
 
     function renderRedirectView() {
       const data = INITIAL_STATE.linkData;
-      if (!data) {
+      const safeTarget = data ? sanitizeHttpUrl(data.target_url) : '';
+      if (!data || !safeTarget) {
         appRoot.innerHTML =
           '<div class="panel redirect-card">' +
           '<h1>Tautan Tidak Ditemukan</h1>' +
@@ -399,9 +433,10 @@
       }
 
       document.title = data.og_title || 'LIEXIANDE';
+      const safeImg = sanitizeHttpUrl(data.og_image);
 
-      const imgHtml = data.og_image
-        ? '<div class="wa-img-wrap" style="border-radius:12px;margin-bottom:16px;"><img src="' + escapeHtml(data.og_image) + '" alt="' + escapeHtml(data.og_title) + '" /></div>'
+      const imgHtml = safeImg
+        ? '<div class="wa-img-wrap" style="border-radius:12px;margin-bottom:16px;"><img src="' + escapeHtml(safeImg) + '" alt="' + escapeHtml(data.og_title) + '" /></div>'
         : '';
 
       appRoot.innerHTML =
@@ -410,11 +445,11 @@
         '<h1>' + escapeHtml(data.og_title) + '</h1>' +
         '<p class="sub">' + escapeHtml(data.og_description) + '</p>' +
         '<p class="sub" style="margin-bottom:0;">Mengarahkan ke tujuan...</p>' +
-        '<a class="btn" href="' + escapeHtml(data.target_url) + '">Buka Sekarang</a>' +
+        '<a class="btn" href="' + escapeHtml(safeTarget) + '">Buka Sekarang</a>' +
         '</div>';
 
       setTimeout(function () {
-        window.location.replace(data.target_url);
+        window.location.replace(safeTarget);
       }, 800);
     }
 
@@ -435,7 +470,7 @@
               '<input id="og_title" name="og_title" type="text" placeholder="KEVIN IRENE by LIEXIANDE" />' +
               '<label for="og_description">Deskripsi Preview (opsional, auto jika kosong)</label>' +
               '<textarea id="og_description" name="og_description" placeholder="Deskripsi singkat project..."></textarea>' +
-              '<label for="og_image">URL Gambar Thumbnail (Google Drive / JPG / PNG publik)</label>' +
+              '<label for="og_image">URL Gambar Thumbnail (opsional: auto YouTube / Drive / JPG)</label>' +
               '<input id="og_image" name="og_image" type="text" placeholder="https://drive.google.com/file/d/.../view" />' +
               '<div class="action-row">' +
                 '<button type="submit" id="saveBtn">Simpan &amp; Publish ke GitHub</button>' +
@@ -449,7 +484,7 @@
             '<p class="sub">Gambaran judul, deskripsi, dan thumbnail sebelum dibagikan.</p>' +
             '<div class="wa-card">' +
               '<div class="wa-img-wrap" id="previewImgWrap">' +
-                '<div class="wa-placeholder">Masukkan URL gambar thumbnail untuk melihat preview</div>' +
+                '<div class="wa-placeholder">Masukkan URL gambar thumbnail atau link YouTube untuk melihat preview</div>' +
               '</div>' +
               '<div class="wa-body">' +
                 '<div class="wa-title" id="previewTitle">Project by LIEXIANDE</div>' +
@@ -491,7 +526,7 @@
         const customTitle = titleEl.value.trim();
         const customDesc = descEl.value.trim();
         const rawImg = imgEl.value.trim();
-        const imgUrl = normalizeImageUrl(rawImg);
+        const imgUrl = normalizeImageUrl(rawImg, targetEl.value);
 
         pTitle.textContent = customTitle || (client ? (client + ' by LIEXIANDE') : 'Project by LIEXIANDE');
         pDesc.textContent = customDesc || ('Buka tautan' + (client ? ' untuk ' + client : '') + ' dari LIEXIANDE.');
@@ -499,6 +534,8 @@
 
         if (rawImg && rawImg !== imgUrl && imgUrl) {
           convertedInfo.textContent = 'Direct image URL: ' + imgUrl;
+        } else if (!rawImg && imgUrl) {
+          convertedInfo.textContent = 'Auto YouTube thumbnail: ' + imgUrl;
         } else {
           convertedInfo.textContent = '';
         }
@@ -506,7 +543,7 @@
         if (imgUrl && /^https?:\/\//i.test(imgUrl)) {
           pImgWrap.innerHTML = '<img src="' + escapeHtml(imgUrl) + '" alt="Preview" />';
         } else {
-          pImgWrap.innerHTML = '<div class="wa-placeholder">Masukkan URL gambar thumbnail untuk melihat preview</div>';
+          pImgWrap.innerHTML = '<div class="wa-placeholder">Masukkan URL gambar thumbnail atau link YouTube untuk melihat preview</div>';
         }
       }
 
@@ -531,7 +568,7 @@
             '<div class="history-item">' +
               '<div class="history-meta">' +
                 '<div class="history-title">' + escapeHtml(label) + '</div>' +
-                '<div class="history-gh">GitHub Pages: <a href="' + escapeHtml(ghUrl) + '" target="_blank" style="color:#93c5fd;">' + escapeHtml(ghUrl) + '</a></div>' +
+                '<div class="history-gh">GitHub Pages: <a href="' + escapeHtml(ghUrl) + '" target="_blank" rel="noopener noreferrer" style="color:#93c5fd;">' + escapeHtml(ghUrl) + '</a></div>' +
                 '<div class="history-sub">Apps Script: ' + escapeHtml(it.shortUrl) + '</div>' +
                 '<div class="history-sub">Update: ' + escapeHtml(it.updated_at || '-') + '</div>' +
               '</div>' +
@@ -567,11 +604,12 @@
         historyListEl.querySelectorAll('button[data-action="copy-gh"], button[data-action="copy-exec"]').forEach(function (btn) {
           btn.addEventListener('click', function () {
             const urlToCopy = this.getAttribute('data-url');
-            navigator.clipboard.writeText(urlToCopy);
-            const oldText = this.textContent;
-            this.textContent = 'Tersalin!';
             const self = this;
-            setTimeout(function () { self.textContent = oldText; }, 1200);
+            const oldText = self.textContent;
+            copyTextSafe(urlToCopy).then(function () {
+              self.textContent = 'Tersalin!';
+              setTimeout(function () { self.textContent = oldText; }, 1200);
+            });
           });
         });
 
@@ -580,11 +618,12 @@
             const targetSlug = this.getAttribute('data-slug');
             const found = savedLinksCache.find(function (x) { return x.slug === targetSlug; });
             if (!found) return;
-            navigator.clipboard.writeText(buildCaptionText(found));
-            const oldText = this.textContent;
-            this.textContent = 'Caption Tersalin!';
             const self = this;
-            setTimeout(function () { self.textContent = oldText; }, 1200);
+            const oldText = self.textContent;
+            copyTextSafe(buildCaptionText(found)).then(function () {
+              self.textContent = 'Caption Tersalin!';
+              setTimeout(function () { self.textContent = oldText; }, 1200);
+            });
           });
         });
 
@@ -600,6 +639,9 @@
 
             callGasBackend('deleteLink', [targetSlug])
               .then(function (res) {
+                if (!res || res.status === 'error') {
+                  throw new Error((res && res.message) || 'Gagal menghapus project.');
+                }
                 if (slugEl.value.trim() === targetSlug) {
                   slugEl.value = '';
                 }
@@ -622,11 +664,14 @@
       function loadHistory() {
         callGasBackend('listSavedLinks', [])
           .then(function (items) {
+            if (items && items.status === 'error') {
+              throw new Error(items.message || 'Gagal memuat riwayat link.');
+            }
             savedLinksCache = Array.isArray(items) ? items : (items && Array.isArray(items.items) ? items.items : []);
             renderHistoryItems(savedLinksCache);
           })
-          .catch(function () {
-            historyListEl.innerHTML = '<div class="error-box">Gagal memuat riwayat link.</div>';
+          .catch(function (err) {
+            historyListEl.innerHTML = '<div class="error-box">' + escapeHtml((err && err.message) || 'Gagal memuat riwayat link.') + '</div>';
           });
       }
 
@@ -657,9 +702,12 @@
         saveBtn.textContent = 'Menyimpan & Publish...';
         outputArea.innerHTML = '';
 
-        let targetVal = targetEl.value.trim();
-        if (targetVal && !/^https?:\/\//i.test(targetVal)) {
-          targetVal = 'https://' + targetVal;
+        const targetVal = sanitizeHttpUrl(targetEl.value);
+        if (!targetVal) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Simpan & Publish ke GitHub';
+          outputArea.innerHTML = '<div class="error-box">Target URL tidak valid. Gunakan http:// atau https://.</div>';
+          return;
         }
 
         const payload = {
@@ -691,8 +739,8 @@
             outputArea.innerHTML =
               '<div class="result-box">' +
                 '<div><strong>Link Tersimpan (slug: ' + escapeHtml(res.slug) + ')</strong></div>' +
-                '<div class="link-line"><span class="link-label">GitHub Pages Link (untuk WhatsApp):</span><a href="' + escapeHtml(ghUrl) + '" target="_blank" style="color:#93c5fd;">' + escapeHtml(ghUrl) + '</a></div>' +
-                '<div class="link-line"><span class="link-label">Apps Script Link:</span><a href="' + escapeHtml(execUrl) + '" target="_blank" style="color:#86efac;">' + escapeHtml(execUrl) + '</a></div>' +
+                '<div class="link-line"><span class="link-label">GitHub Pages Link (untuk WhatsApp):</span><a href="' + escapeHtml(ghUrl) + '" target="_blank" rel="noopener noreferrer" style="color:#93c5fd;">' + escapeHtml(ghUrl) + '</a></div>' +
+                '<div class="link-line"><span class="link-label">Apps Script Link:</span><a href="' + escapeHtml(execUrl) + '" target="_blank" rel="noopener noreferrer" style="color:#86efac;">' + escapeHtml(execUrl) + '</a></div>' +
                 ghNote +
                 '<div class="action-row">' +
                   '<button type="button" class="btn-gh" id="copyGhBtn">Salin GitHub Link</button>' +
@@ -703,18 +751,18 @@
               '</div>';
 
             document.getElementById('copyGhBtn').addEventListener('click', function () {
-              navigator.clipboard.writeText(ghUrl);
-              this.textContent = 'GitHub Link Tersalin!';
+              const self = this;
+              copyTextSafe(ghUrl).then(function () { self.textContent = 'GitHub Link Tersalin!'; });
             });
 
             document.getElementById('copyExecBtn').addEventListener('click', function () {
-              navigator.clipboard.writeText(execUrl);
-              this.textContent = 'Tersalin!';
+              const self = this;
+              copyTextSafe(execUrl).then(function () { self.textContent = 'Tersalin!'; });
             });
 
             document.getElementById('copyCaptionBtn').addEventListener('click', function () {
-              navigator.clipboard.writeText(captionText);
-              this.textContent = 'Caption Tersalin!';
+              const self = this;
+              copyTextSafe(captionText).then(function () { self.textContent = 'Caption Tersalin!'; });
             });
 
             if (Array.isArray(res.items)) {
